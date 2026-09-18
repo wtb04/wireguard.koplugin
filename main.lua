@@ -81,6 +81,23 @@ function WireGuard:onWireguardStatus()
     self:showStatus()
 end
 
+-- nil when /proc/config.gz is unavailable and the answer is unknown.
+local function kernelSupportsTun()
+    local ok, out = exec("zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_TUN='")
+    if not ok or out == "" then return nil end
+    return out:match("CONFIG_TUN=[ym]") ~= nil
+end
+
+function WireGuard:ensureTunDevice()
+    if fileExists(TUN_DEV) then return true end
+    if kernelSupportsTun() == false then
+        return false, _("This device's kernel was built without TUN support, so WireGuard cannot run on this firmware.")
+    end
+    exec("mkdir -p /dev/net && mknod " .. TUN_DEV .. " c 10 200")
+    if fileExists(TUN_DEV) then return true end
+    return false, _("Could not create ") .. TUN_DEV
+end
+
 function WireGuard:missingRequirements()
     local missing = {}
     if not fileExists(WG_BIN)    then table.insert(missing, WG_BIN) end
@@ -357,7 +374,17 @@ function WireGuard:_configureInterface(iface_name, iface, warnings)
     local ok, out = exec("ip link set " .. iface_name .. " up")
     if not ok then return false, _("Failed to bring up interface:\n") .. (out or "") end
 
+    self:allowInterfaceThroughFirewall(iface_name)
     return true
+end
+
+-- Kindle firmware drops tunnel traffic. A no-op everywhere else.
+function WireGuard:allowInterfaceThroughFirewall(iface_name)
+    exec("iptables -I INPUT 1 -i " .. iface_name .. " -j ACCEPT")
+end
+
+function WireGuard:removeFirewallRule(iface_name)
+    exec("iptables -D INPUT -i " .. iface_name .. " -j ACCEPT")
 end
 
 -- Pin the endpoint to the original default route so handshake packets
@@ -463,6 +490,7 @@ function WireGuard:_doConnect(config)
     local warnings = {}
 
     local function abort(msg)
+        self:removeFirewallRule(iface_name)
         exec("ip link del dev " .. iface_name)
         self:killProcess(iface_name)
         os.remove(tmp_conf)
@@ -495,6 +523,9 @@ function WireGuard:_doConnect(config)
 end
 
 function WireGuard:connect(touchmenu_instance)
+    local tun_ok, tun_err = self:ensureTunDevice()
+    if not tun_ok then info(tun_err, 8); return end
+
     if not self:hasRequirements() then
         info(_("Missing requirements:\n  ") .. table.concat(self:missingRequirements(), "\n  "), 8)
         return
@@ -548,6 +579,7 @@ function WireGuard:disconnect(touchmenu_instance)
     UIManager:forceRePaint()
 
     for _, route in ipairs(routes) do exec("ip route del " .. route) end
+    self:removeFirewallRule(iface_name)
     exec("ip link del dev " .. iface_name)
     self:killProcess(iface_name)
 
