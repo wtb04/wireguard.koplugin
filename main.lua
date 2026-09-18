@@ -156,12 +156,55 @@ function WireGuard:resolveHost(host)
     return nil
 end
 
+-- Both halves off one line, or a gateway pairs with another route's device.
+local function parseDefaultRoute(out)
+    for line in (out or ""):gmatch("[^\n]+") do
+        local gw, dev = line:match("^%s*default%s+via%s+(%S+)%s+dev%s+(%S+)")
+        if gw then return gw, dev end
+        local onlink = line:match("^%s*default%s+dev%s+(%S+)")
+        if onlink then return nil, onlink end
+    end
+    return nil, nil
+end
+
+-- "1.2.3.4 via 192.168.1.1 dev wlan0 src ...", or no `via` when on-link.
+local function parseRouteGet(out)
+    local line = (out or ""):match("^[^\n]*")
+    local dev = line:match("%sdev%s+(%S+)")
+    if not dev then return nil, nil end
+    return line:match("%svia%s+(%S+)"), dev
+end
+
+local function routesEverything(raw)
+    for allowed in raw:gmatch("[Aa]llowed[Ii][Pp]s%s*=%s*([^\n]+)") do
+        for cidr in allowed:gmatch("[^,%s]+") do
+            if cidr == "0.0.0.0/0" or cidr == "::/0" then return true end
+        end
+    end
+    return false
+end
+
 function WireGuard:getDefaultGateway()
     local ok, out = exec("ip route show default")
-    if ok and out then
-        return out:match("via%s+(%S+)"), out:match("dev%s+(%S+)")
-    end
+    if not ok then return nil, nil end
+    return parseDefaultRoute(out)
 end
+
+-- Must run before the tunnel routes go in, or the kernel answers with the
+-- tunnel itself.
+function WireGuard:getEndpointRoute(endpoint_ip)
+    local ok, out = exec("ip route get " .. endpoint_ip)
+    if ok then
+        local gw, dev = parseRouteGet(out)
+        if dev then return gw, dev end
+    end
+    return self:getDefaultGateway()
+end
+
+-- Exposed for tests/run.lua.
+WireGuard._parseDefaultRoute = parseDefaultRoute
+WireGuard._parseRouteGet     = parseRouteGet
+WireGuard._routesEverything  = routesEverything
 
 function WireGuard:saveState(iface_name, routes)
     local f = io.open(STATE_FILE, "w")
@@ -313,34 +356,44 @@ function WireGuard:_configureInterface(iface_name, iface, warnings)
 
     local ok, out = exec("ip link set " .. iface_name .. " up")
     if not ok then return false, _("Failed to bring up interface:\n") .. (out or "") end
+
     return true
 end
 
 -- Pin the endpoint to the original default route so handshake packets
 -- don't try to traverse the tunnel they're trying to establish.
 function WireGuard:_pinEndpointRoute(raw, tracked, warnings)
+    local fatal = routesEverything(raw)
+    local function failed(msg)
+        if fatal then
+            return false, _("Could not pin the endpoint route, the tunnel would swallow its own handshake:\n\n") .. msg
+        end
+        table.insert(warnings, msg)
+        return true
+    end
+
     local host = self:getEndpointHost(raw)
-    if not host then return end
+    if not host then return true end
 
     local endpoint_ip = self:resolveHost(host)
     if not endpoint_ip then
-        table.insert(warnings, "Could not resolve endpoint host '" .. host .. "'")
-        return
+        return failed("Could not resolve endpoint host '" .. host .. "'")
     end
 
-    local gw, gw_dev = self:getDefaultGateway()
-    if not (gw and gw_dev) then
-        table.insert(warnings, "No default route, endpoint exception not added")
-        return
+    local gw, gw_dev = self:getEndpointRoute(endpoint_ip)
+    if not gw_dev then
+        return failed("No route to endpoint " .. endpoint_ip .. ", endpoint exception not added")
     end
 
-    local route = endpoint_ip .. " via " .. gw .. " dev " .. gw_dev
+    local route = gw and (endpoint_ip .. " via " .. gw .. " dev " .. gw_dev)
+                      or (endpoint_ip .. " dev " .. gw_dev)
     local ok, out = exec("ip route add " .. route)
     if ok then
         table.insert(tracked, route)
     elseif not (out or ""):match("File exists") then
-        table.insert(warnings, "Endpoint route: " .. (out or ""))
+        return failed("Endpoint route: " .. (out or ""))
     end
+    return true
 end
 
 -- Installs routes for every AllowedIPs entry. Returns ok, err; err is set
@@ -422,7 +475,8 @@ function WireGuard:_doConnect(config)
     ok, err = self:_configureInterface(iface_name, iface, warnings)
     if not ok then abort(err); return end
 
-    self:_pinEndpointRoute(raw, tracked, warnings)
+    ok, err = self:_pinEndpointRoute(raw, tracked, warnings)
+    if not ok then abort(err); return end
 
     ok, err = self:_installAllowedIPs(raw, iface_name, tracked, warnings)
     if not ok then abort(err); return end
