@@ -277,6 +277,16 @@ check("a failed restore keeps the backup", function()
 end, true)
 os.remove(live); os.remove(backup)
 
+print("\ntunnels are read from wireguard-go sockets")
+local function names(listing) return table.concat(WG._socketNames(listing), ",") end
+check("one tunnel", function() return names("wg0.sock\n") end, "wg0")
+check("several tunnels", function() return names("home.sock\nwork.sock\n") end, "home,work")
+check("other files are ignored", function() return names("wg0.pid\nwg0.sock\nnotes\n") end, "wg0")
+check("an empty directory gives nothing", function() return names("") end, "")
+check("a name that is not a device is dropped",
+    function() return names(PAYLOAD .. ".sock\nwg0.sock\n") end, "wg0")
+check("a bare .sock is not a tunnel", function() return names(".sock\n") end, "")
+
 if failed > 0 then
     print("\n" .. failed .. " failed")
     os.exit(1)

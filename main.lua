@@ -13,6 +13,7 @@ local TUN_DEV    = "/dev/net/tun"
 local STATE_FILE = "/tmp/wireguard_state"
 local DNS_BACKUP = "/tmp/resolv.wg.bak"
 local RESOLV_CONF = "/etc/resolv.conf"
+local SOCK_DIR   = "/var/run/wireguard"
 
 local WireGuard = WidgetContainer:extend{
     name = "wireguard",
@@ -341,14 +342,40 @@ function WireGuard:getConfigs()
     return configs
 end
 
+-- Interface names from a listing of SOCK_DIR, where wireguard-go puts one
+-- <iface>.sock control socket per tunnel.
+local function socketNames(listing)
+    local names = {}
+    for line in (listing or ""):gmatch("[^\n]+") do
+        local name = line:match("^(.+)%.sock$")
+        if name and isDeviceName(name) then table.insert(names, name) end
+    end
+    return names
+end
+
+-- The running tunnels, read from wireguard-go's sockets rather than from
+-- `wg show interfaces`. Since wireguard-tools 8b38c27 wg asks the kernel for
+-- links of kind "wireguard" only, and a kernel without the WireGuard module
+-- ignores that filter and returns every link, so wg reports lo and wlan0 as
+-- tunnels. A socket whose interface is gone is left over from a crash.
+function WireGuard:listInterfaces()
+    local ok, out = exec("ls -1 " .. SOCK_DIR)
+    if not ok then return {} end
+    local up = {}
+    for _, name in ipairs(socketNames(out)) do
+        if fileExists("/sys/class/net/" .. name .. "/ifindex") then
+            table.insert(up, name)
+        end
+    end
+    return up
+end
+
 function WireGuard:isUp()
-    local ok, out = exec(WG_BIN .. " show interfaces")
-    return ok and (out or ""):gsub("%s+", "") ~= ""
+    return #self:listInterfaces() > 0
 end
 
 function WireGuard:getActiveInterface()
-    local ok, out = exec(WG_BIN .. " show interfaces")
-    if ok and out then return out:match("^(%S+)") end
+    return self:listInterfaces()[1]
 end
 
 function WireGuard:killProcess(iface_name)
@@ -740,14 +767,18 @@ function WireGuard:showStatus()
 
     -- Active tunnel.
     if fileExists(WG_BIN) then
-        local _ok, out = exec(WG_BIN .. " show")
-        out = (out or ""):gsub("%s+$", "")
+        local shown = {}
+        for _, name in ipairs(self:listInterfaces()) do
+            local _ok, out = exec(WG_BIN .. " show " .. shquote(name))
+            out = (out or ""):gsub("%s+$", "")
+            if out ~= "" then table.insert(shown, out) end
+        end
         table.insert(lines, "")
-        if out == "" then
+        if #shown == 0 then
             table.insert(lines, _("No active WireGuard interfaces."))
         else
             table.insert(lines, _("Active tunnel:"))
-            table.insert(lines, out)
+            table.insert(lines, table.concat(shown, "\n\n"))
         end
     end
 
@@ -820,5 +851,6 @@ WireGuard._parseDefaultRoute = parseDefaultRoute
 WireGuard._backupResolvConf = backupResolvConf
 WireGuard._restoreResolvConf = restoreResolvConf
 WireGuard._resolvConfText   = resolvConfText
+WireGuard._socketNames      = socketNames
 
 return WireGuard
