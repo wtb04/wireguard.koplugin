@@ -59,16 +59,19 @@ jobs:
                   koreader/contrib still points at the previous release. Bump the submodule to ${GITHUB_REF_NAME} (\`${sha}\`):
 
                   \`\`\`sh
-                  git clone --filter=blob:none https://github.com/koreader/contrib.git && cd contrib
-                  git remote add fork https://github.com/wtb04/contrib.git
+                  gh repo fork koreader/contrib --clone --default-branch-only -- --filter=blob:none && cd contrib
                   git checkout -b update-wireguard-${GITHUB_REF_NAME#v}
                   git update-index --cacheinfo 160000,${sha},wireguard.koplugin
                   git commit -m "Update wireguard.koplugin to ${GITHUB_REF_NAME}"
-                  git push fork update-wireguard-${GITHUB_REF_NAME#v}
+                  git push origin update-wireguard-${GITHUB_REF_NAME#v}
                   gh pr create -R koreader/contrib --base main --head "wtb04:update-wireguard-${GITHUB_REF_NAME#v}" --title "Update wireguard.koplugin to ${GITHUB_REF_NAME}"
                   \`\`\`
 
-                  Close this once the PR is merged.
+                  Once the PR is merged, delete the fork and close this:
+
+                  \`\`\`sh
+                  gh repo delete wtb04/contrib --yes
+                  \`\`\`
                   EOF
                   )
                   gh issue create -R "$GITHUB_REPOSITORY" \
