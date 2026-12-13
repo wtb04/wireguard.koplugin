@@ -7,6 +7,7 @@ on:
 
 permissions:
     contents: write
+    issues: write
 
 jobs:
     release:
@@ -47,3 +48,29 @@ jobs:
                   files: dist/*.zip
                   body: ${{ env.NOTES }}
                   generate_release_notes: true
+
+            - name: Remind to bump koreader/contrib
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -eu
+                  sha=$(git rev-parse "${GITHUB_REF_NAME}^{commit}")
+                  body=$(cat <<EOF
+                  koreader/contrib still points at the previous release. Bump the submodule to ${GITHUB_REF_NAME} (\`${sha}\`):
+
+                  \`\`\`sh
+                  git clone --filter=blob:none https://github.com/koreader/contrib.git && cd contrib
+                  git remote add fork https://github.com/wtb04/contrib.git
+                  git checkout -b update-wireguard-${GITHUB_REF_NAME#v}
+                  git update-index --cacheinfo 160000,${sha},wireguard.koplugin
+                  git commit -m "Update wireguard.koplugin to ${GITHUB_REF_NAME}"
+                  git push fork update-wireguard-${GITHUB_REF_NAME#v}
+                  gh pr create -R koreader/contrib --base main --head "wtb04:update-wireguard-${GITHUB_REF_NAME#v}" --title "Update wireguard.koplugin to ${GITHUB_REF_NAME}"
+                  \`\`\`
+
+                  Close this once the PR is merged.
+                  EOF
+                  )
+                  gh issue create -R "$GITHUB_REPOSITORY" \
+                      --title "Bump koreader/contrib to ${GITHUB_REF_NAME}" \
+                      --body "$body"
