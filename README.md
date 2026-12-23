@@ -66,7 +66,44 @@ docker run --rm -v "$PWD:/out" -w /src golang:latest sh -c '
 '
 ```
 
-## 2. Put the binaries on the device
+## 2. Generate KoboRoot.tgz (Automatic Installation Package)
+
+Instead of copying binaries over SCP and setting permissions manually every time, you can package the plugin and the compiled binaries into a standard Kobo update archive (`KoboRoot.tgz`). When placed in the `.kobo` directory of the e-reader, Kobo's firmware updater extracts it automatically on reboot.
+
+Create the package structure and archive with the following script:
+
+```sh
+# Create build staging directory
+mkdir -p build/KoboRoot/usr/bin
+mkdir -p build/KoboRoot/mnt/onboard/.adds/koreader/plugins/wireguard.koplugin
+
+# Copy binaries into system bin path
+cp wg build/KoboRoot/usr/bin/
+cp wireguard-go build/KoboRoot/usr/bin/
+chmod +x build/KoboRoot/usr/bin/wg build/KoboRoot/usr/bin/wireguard-go
+
+# Copy plugin files (excluding build artifacts / git metadata if needed)
+cp -r ./*.lua icons configs build/KoboRoot/mnt/onboard/.adds/koreader/plugins/wireguard.koplugin/
+
+# Build the tarball from inside the staging root
+cd build/KoboRoot
+tar czf ../KoboRoot.tgz .
+cd ../..
+
+echo "Generated: build/KoboRoot.tgz"
+```
+
+To install on your Kobo:
+1. Connect your Kobo via USB (or use KFMon/NickelMenu).
+2. Copy `build/KoboRoot.tgz` to the `.kobo/` folder on your e-reader:
+   ```
+   /mnt/onboard/.kobo/KoboRoot.tgz
+   ```
+3. Safely eject and unplug your Kobo. The device will reboot, show the updating screen, and automatically install the binaries to `/usr/bin/` with correct permissions and place the plugin in your KOReader plugins directory.
+
+## 3. Put the binaries on the device (Alternative Manual Method)
+
+If you prefer not to use `KoboRoot.tgz`, you can copy them manually over SCP:
 
 ```sh
 scp -P 2222 wg wireguard-go root@<e-reader>:/usr/bin/
@@ -81,7 +118,7 @@ ssh -p 2222 root@<e-reader> 'ls -l /dev/net/tun'
 ssh -p 2222 root@<e-reader> 'mkdir -p /dev/net && mknod /dev/net/tun c 10 200'
 ```
 
-## 3. Install the plugin
+## 4. Install the plugin
 
 Download the latest `wireguard.koplugin-vX.Y.Z.zip` from the [releases page](../../releases/latest) and unzip it into your KOReader plugins folder, e.g.:
 
